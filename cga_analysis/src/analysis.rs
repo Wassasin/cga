@@ -1,4 +1,3 @@
-use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_data_structures::graph::StartNode;
 use rustc_hir::{CoroutineDesugaring, CoroutineKind};
 use rustc_log::tracing::*;
@@ -6,11 +5,11 @@ use rustc_middle::mir::Operand;
 use rustc_middle::mir::{self, Body, CastKind, Location, Rvalue, Terminator, TerminatorKind, visit::Visitor as _};
 use rustc_middle::mono::MonoItem;
 use rustc_middle::ty::adjustment::PointerCoercion;
-use rustc_middle::ty::{self, EarlyBinder, ExistentialTraitRef, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TyKind};
+use rustc_middle::ty::{self, EarlyBinder, Instance, InstanceKind, ShimKind, TyCtxt, TyKind};
 use rustc_span::{Span, span_bug};
 use rustc_type_ir::CoroutineArgs;
 
-use crate::dyn_object::dyn_object_call_to_impl_methods;
+use crate::dyn_object::{DynTraitMap, dyn_object_call_to_impl_methods};
 use crate::{Arrow, ArrowTarget, Callgraph};
 
 /// Context used for the entire analysis.
@@ -28,7 +27,7 @@ struct AnalysisState<'tcx> {
     /// both concrete `trait A` and instantiated generic traits `trait A<T>`.
     ///
     /// TODO track supertrait casts.
-    dyn_trait_casts: FxHashMap<ExistentialTraitRef<'tcx>, FxHashSet<Ty<'tcx>>>,
+    dyn_trait_casts: DynTraitMap<'tcx>,
 }
 
 /// A node in the MIR analysis.
@@ -80,7 +79,7 @@ pub fn extract<'tcx>(tcx: TyCtxt<'tcx>, roots: Vec<MonoItem<'tcx>>) -> Callgraph
     let mut state = AnalysisState {
         tcx,
         callgraph: Callgraph::new(),
-        dyn_trait_casts: FxHashMap::default(),
+        dyn_trait_casts: DynTraitMap::default(),
     };
     for root in roots {
         let instance = match root {
@@ -329,7 +328,7 @@ impl<'tcx> AnalysisState<'tcx> {
             return;
         }
 
-        for method in dyn_object_call_to_impl_methods(instance, self.tcx) {
+        for method in dyn_object_call_to_impl_methods(instance, &self.dyn_trait_casts, self.tcx) {
             // Add a 'fake' use to each of the VTable entries.
             self.callgraph.register_edge(
                 instance,

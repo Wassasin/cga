@@ -54,11 +54,13 @@ mod pr14 {
 
 fn main() {
     // Even though only StrictAdd is instantiated here,
-    // the dyn object cast makes it unclear which is being called.
-    //
-    // Hence both `StrictAdd` and `StrictSub` emit a panic.
+    // the dyn object cast makes it unclear which is being called but we track the cast to &dyn Test.
     let x = StrictAdd;
+    let r: &dyn Test = &x;
+    r.test();
 
+    // Also instantiate DefaultImpl.
+    let x = DefaultImpl;
     let r: &dyn Test = &x;
     r.test();
 
