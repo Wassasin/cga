@@ -1,3 +1,4 @@
+use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_data_structures::graph::StartNode;
 use rustc_hir::{CoroutineDesugaring, CoroutineKind};
 use rustc_log::tracing::*;
@@ -5,7 +6,7 @@ use rustc_middle::mir::Operand;
 use rustc_middle::mir::{self, Body, CastKind, Location, Rvalue, Terminator, TerminatorKind, visit::Visitor as _};
 use rustc_middle::mono::MonoItem;
 use rustc_middle::ty::adjustment::PointerCoercion;
-use rustc_middle::ty::{self, EarlyBinder, Instance, InstanceKind, ShimKind, TyCtxt};
+use rustc_middle::ty::{self, EarlyBinder, ExistentialTraitRef, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TyKind};
 use rustc_span::{Span, span_bug};
 use rustc_type_ir::CoroutineArgs;
 
@@ -19,6 +20,15 @@ struct AnalysisState<'tcx> {
 
     /// The callgraph currently being constructed.
     callgraph: Callgraph<'tcx>,
+
+    /// Keep track of which `dyn Trait` objects (denoted by [ExistentialTraitRef]) are created from which [Ty].
+    ///
+    /// Enables when encountering a vcall for a [ExistentialTraitRef] to determine which [Ty]'s have actually been instantiated.
+    /// This limits the amount of applicable [Ty]'s to generate an [Arrow] for,
+    /// both concrete `trait A` and instantiated generic traits `trait A<T>`.
+    ///
+    /// TODO track supertrait casts.
+    dyn_trait_casts: FxHashMap<ExistentialTraitRef<'tcx>, FxHashSet<Ty<'tcx>>>,
 }
 
 /// A node in the MIR analysis.
@@ -70,6 +80,7 @@ pub fn extract<'tcx>(tcx: TyCtxt<'tcx>, roots: Vec<MonoItem<'tcx>>) -> Callgraph
     let mut state = AnalysisState {
         tcx,
         callgraph: Callgraph::new(),
+        dyn_trait_casts: FxHashMap::default(),
     };
     for root in roots {
         let instance = match root {
@@ -114,16 +125,37 @@ impl<'a, 'tcx> mir::visit::Visitor<'tcx> for AnalysisNode<'a, 'tcx> {
         // We are only interested in rvalue's when a fn is cast to a fnptr.
         // Reasoning what happens to this ptr value is out of scope and hence we assume
         // it will be used (derefenced & called) at some later point.
-        if let Rvalue::Cast(CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _), operand, _) = rvalue
-            && let span = operand.span(self.body)
-            && let Some(instance) = self.resolve_fn_operand_opt(operand, span)
-        {
-            let arrow = Arrow::for_location(
-                ArrowTarget::FnPtrCast(instance),
-                &self.body,
-                *self.body.source_info(location),
-            );
-            self.register_arrow(arrow);
+        match rvalue {
+            Rvalue::Cast(CastKind::PointerCoercion(PointerCoercion::ReifyFnPointer(_), _), operand, _)
+                if let span = operand.span(self.body)
+                    && let Some(instance) = self.resolve_fn_operand_opt(operand, span) =>
+            {
+                let arrow = Arrow::for_location(
+                    ArrowTarget::FnPtrCast(instance),
+                    &self.body,
+                    *self.body.source_info(location),
+                );
+                self.register_arrow(arrow);
+            }
+            Rvalue::Cast(CastKind::PointerCoercion(PointerCoercion::Unsize, _), operand, to_ty)
+                if let TyKind::Dynamic(ext_to_ty, _) = to_ty.peel_refs().kind()
+                    && let Some(to_ty) = ext_to_ty.principal() =>
+            {
+                let from_ty = operand.ty(self.body, self.state.tcx).peel_refs();
+                let to_ty = self.state.tcx.instantiate_bound_regions_with_erased(to_ty);
+                self.state.dyn_trait_casts.entry(to_ty).or_default().insert(from_ty);
+
+                // TODO when adding a cast for an already referenced trait, need to add those arrows somewhere.
+                //
+                // To illustrate:
+                // &dyn Trait for A
+                // Call (&dyn Trait).method1()
+                // Implies arrow from (&dyn Trait).method1() to A.method1()
+                // &dyn Trait for B
+                // Implies arrow from (&dyn Trait).method1() to B.method1()
+                // That last arrow still needs to be added.
+            }
+            _ => (),
         }
         self.super_rvalue(rvalue, location);
     }
