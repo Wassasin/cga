@@ -19,7 +19,7 @@ impl Test for StrictAdd {
 impl Test for StrictSub {
     fn test(&self) {
         let _ = 2u64.strict_sub(500);
-        //~^ panics
+        // Note: does not panic as no-one actually casts a StrictSub to &dyn Test.
     }
 }
 
@@ -61,6 +61,9 @@ fn main() {
 
     let r: &dyn Test = &x;
     r.test();
+
+    // Note: do not cast it to &dyn Test to showcase RTA.
+    let _x = StrictSub;
 
     pr14::test();
 }
