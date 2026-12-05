@@ -6,10 +6,8 @@ use rustc_middle::mir::Operand;
 use rustc_middle::mir::{self, Body, CastKind, Location, Rvalue, Terminator, TerminatorKind, visit::Visitor as _};
 use rustc_middle::mono::MonoItem;
 use rustc_middle::ty::adjustment::PointerCoercion;
-use rustc_middle::ty::{
-    self, EarlyBinder, ExistentialTraitRef, Instance, InstanceKind, ShimKind, TraitRef, Ty, TyCtxt, TyKind,
-};
-use rustc_span::{Span, span_bug};
+use rustc_middle::ty::{self, EarlyBinder, ExistentialTraitRef, Instance, InstanceKind, ShimKind, Ty, TyCtxt, TyKind};
+use rustc_span::{DUMMY_SP, Span, span_bug};
 use rustc_type_ir::CoroutineArgs;
 
 use crate::{Arrow, ArrowTarget, Callgraph};
@@ -42,7 +40,6 @@ struct AnalysisState<'tcx> {
     /// This limits the amount of applicable [Ty]'s to generate an [Arrow] for,
     /// both concrete `trait A` and instantiated generic traits `trait A<T>`.
     ///
-    /// TODO track supertrait casts.
     /// TODO dyn objects from static and const.
     dyn_trait_map: DynTraitMap<'tcx>,
 }
@@ -105,7 +102,7 @@ pub fn extract<'tcx>(tcx: TyCtxt<'tcx>, roots: Vec<MonoItem<'tcx>>) -> Callgraph
             _ => continue,
         };
         if state.callgraph.register_root(instance, state.tcx) {
-            state.analyse_instance(instance);
+            state.analyse_instance(instance, DUMMY_SP);
         }
     }
 
@@ -199,11 +196,7 @@ impl<'a, 'tcx> AnalysisNode<'a, 'tcx> {
             ArrowTarget::Called(callee_instance)
             | ArrowTarget::VTableCalled(callee_instance)
             | ArrowTarget::FnPtrCast(callee_instance) => {
-                if let InstanceKind::Virtual(..) = callee_instance.def {
-                    self.state.analyse_virtual(callee_instance, arrow.span);
-                } else {
-                    self.state.analyse_instance(callee_instance);
-                }
+                self.state.analyse_instance(callee_instance, arrow.span);
             }
             ArrowTarget::Entrypoint(..) => {
                 span_bug!(
@@ -242,8 +235,13 @@ impl<'tcx> AnalysisState<'tcx> {
     /// Visiting involves fetching the `body` associated with the instance,
     /// and checking if it requires special consideration as an async block.
     /// Finally a new [AnalysisNode] is created, and the [mir::visit::Visitor] is called using the preorder.
-    fn analyse_instance(&mut self, mut instance: Instance<'tcx>) {
+    fn analyse_instance(&mut self, mut instance: Instance<'tcx>, span: Span) {
         if !self.callgraph.visit(instance) {
+            return;
+        }
+
+        if let InstanceKind::Virtual(..) = instance.def {
+            self.analyse_virtual(instance, span);
             return;
         }
 
@@ -341,13 +339,19 @@ impl<'tcx> AnalysisState<'tcx> {
             span_bug!(span, "Visiting a non-virtual {instance:?}");
         };
 
-        if !self.callgraph.visit(instance) {
-            return;
-        }
+        let dyn_self_ty = instance.args.type_at(0);
 
-        let trait_def_id = self.tcx.parent(instance.def_id());
-        let trait_ref = TraitRef::from_assoc(self.tcx, trait_def_id, instance.args);
-        let trait_ref_existential = ExistentialTraitRef::erase_self_ty(self.tcx, trait_ref);
+        let ty::Dynamic(dyn_self_ty_kind, _) = dyn_self_ty.kind() else {
+            warn!("Expected dyn as first argument to Virtual call, but got {dyn_self_ty:?}");
+            return;
+        };
+
+        let Some(trait_ty) = dyn_self_ty_kind.principal() else {
+            warn!("Expected non-auto trait for {dyn_self_ty_kind:?}, but it has no principal");
+            return;
+        };
+
+        let trait_ref_existential = self.tcx.instantiate_bound_regions_with_erased(trait_ty);
 
         // Note(or_default): construct the map even though we have not yet constructed a dyn_object.
         // It is possible we first see a method call (from perhaps a Place in an Option).
@@ -388,7 +392,7 @@ impl<'tcx> AnalysisState<'tcx> {
                         span,
                     },
                 );
-                self.analyse_instance(method);
+                self.analyse_instance(method, span);
             }
             Ok(None) => {
                 warn!("Failed to resolve dyn vtable call {instance:#?} for {self_ty:#?} with {trait_args:#?}");

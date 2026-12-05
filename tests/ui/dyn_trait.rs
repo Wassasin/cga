@@ -91,8 +91,31 @@ mod issue15 {
     }
 }
 
+mod supertrait {
+    trait A {
+        fn test(&self) {
+            panic!("Test");
+            //~^ panics
+        }
+    }
+    trait B: A {}
+
+    struct Example;
+
+    impl A for Example {}
+    impl B for Example {}
+
+    pub fn test() {
+        let x = Example;
+        let r: &dyn B = &x;
+        let r: &dyn A = r; // Dyn-to-dyn cast
+        r.test();
+    }
+}
+
 fn main() {
     simple::test();
     pr14::test();
     issue15::test();
+    supertrait::test();
 }
