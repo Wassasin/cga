@@ -24,7 +24,6 @@ extern crate rustc_span;
 extern crate rustc_trait_selection;
 extern crate rustc_type_ir;
 
-mod dyn_object;
 mod errors;
 mod panics;
 

@@ -1,3 +1,4 @@
+use rustc_data_structures::fx::{FxHashMap, FxHashSet};
 use rustc_data_structures::graph::StartNode;
 use rustc_hir::{CoroutineDesugaring, CoroutineKind};
 use rustc_log::tracing::*;
@@ -5,12 +6,27 @@ use rustc_middle::mir::Operand;
 use rustc_middle::mir::{self, Body, CastKind, Location, Rvalue, Terminator, TerminatorKind, visit::Visitor as _};
 use rustc_middle::mono::MonoItem;
 use rustc_middle::ty::adjustment::PointerCoercion;
-use rustc_middle::ty::{self, EarlyBinder, Instance, InstanceKind, ShimKind, TyCtxt, TyKind};
+use rustc_middle::ty::{
+    self, EarlyBinder, ExistentialTraitRef, Instance, InstanceKind, ShimKind, TraitRef, Ty, TyCtxt, TyKind,
+};
 use rustc_span::{Span, span_bug};
 use rustc_type_ir::CoroutineArgs;
 
-use crate::dyn_object::{DynTraitMap, dyn_object_call_to_impl_methods};
 use crate::{Arrow, ArrowTarget, Callgraph};
+
+/// Map denoting which trait methods have been called and
+/// which &dyn objects for those traits have been constructed.
+type DynTraitMap<'tcx> = FxHashMap<ExistentialTraitRef<'tcx>, DynTraitMapEntry<'tcx>>;
+
+/// Entry in the [DynTraitMap] for a single [ExistentialTraitRef].
+#[derive(Default, Debug)]
+struct DynTraitMapEntry<'tcx> {
+    /// Which types `T` have been cast to a `&dyn Trait` where `impl Trait for T`.
+    pub from_tys: FxHashSet<Ty<'tcx>>,
+
+    /// Which methods on the trait have been called and where.
+    pub method_calls: FxHashSet<(Instance<'tcx>, Span)>,
+}
 
 /// Context used for the entire analysis.
 struct AnalysisState<'tcx> {
@@ -27,7 +43,8 @@ struct AnalysisState<'tcx> {
     /// both concrete `trait A` and instantiated generic traits `trait A<T>`.
     ///
     /// TODO track supertrait casts.
-    dyn_trait_casts: DynTraitMap<'tcx>,
+    /// TODO dyn objects from static and const.
+    dyn_trait_map: DynTraitMap<'tcx>,
 }
 
 /// A node in the MIR analysis.
@@ -79,7 +96,7 @@ pub fn extract<'tcx>(tcx: TyCtxt<'tcx>, roots: Vec<MonoItem<'tcx>>) -> Callgraph
     let mut state = AnalysisState {
         tcx,
         callgraph: Callgraph::new(),
-        dyn_trait_casts: DynTraitMap::default(),
+        dyn_trait_map: DynTraitMap::default(),
     };
     for root in roots {
         let instance = match root {
@@ -140,19 +157,18 @@ impl<'a, 'tcx> mir::visit::Visitor<'tcx> for AnalysisNode<'a, 'tcx> {
                 if let TyKind::Dynamic(ext_to_ty, _) = to_ty.peel_refs().kind()
                     && let Some(to_ty) = ext_to_ty.principal() =>
             {
-                let from_ty = operand.ty(self.body, self.state.tcx).peel_refs();
-                let to_ty = self.state.tcx.instantiate_bound_regions_with_erased(to_ty);
-                self.state.dyn_trait_casts.entry(to_ty).or_default().insert(from_ty);
+                let self_ty = operand.ty(self.body, self.state.tcx).peel_refs();
+                let trait_ref = self.state.tcx.instantiate_bound_regions_with_erased(to_ty);
 
-                // TODO when adding a cast for an already referenced trait, need to add those arrows somewhere.
-                //
-                // To illustrate:
-                // &dyn Trait for A
-                // Call (&dyn Trait).method1()
-                // Implies arrow from (&dyn Trait).method1() to A.method1()
-                // &dyn Trait for B
-                // Implies arrow from (&dyn Trait).method1() to B.method1()
-                // That last arrow still needs to be added.
+                let entry = self.state.dyn_trait_map.entry(trait_ref).or_default();
+
+                let is_newly_added = entry.from_tys.insert(self_ty);
+                if is_newly_added {
+                    // When adding a cast for an already referenced trait, need to add the arrows from the existing method calls.
+                    for (method, span) in entry.method_calls.clone().into_iter() {
+                        self.state.analyze_virtual_method_call(self_ty, method, span);
+                    }
+                }
             }
             _ => (),
         }
@@ -317,8 +333,9 @@ impl<'tcx> AnalysisState<'tcx> {
         }
     }
 
-    /// When a MIR Call (or call-like operation like casting as a fnptr) to a virtual fn is performed,
-    /// visit all the [Instance]s that possibly implement that trait fn.
+    /// When a MIR Call (or call-like operation like casting as a fnptr) to a virtual dyn object method is performed,
+    /// also analyze all possible method calls to the concrete types that previously (and in the future) are cast
+    /// to the associated &dyn Trait.
     fn analyse_virtual(&mut self, instance: Instance<'tcx>, span: Span) {
         if !matches!(instance.def, InstanceKind::Virtual(..)) {
             span_bug!(span, "Visiting a non-virtual {instance:?}");
@@ -328,17 +345,55 @@ impl<'tcx> AnalysisState<'tcx> {
             return;
         }
 
-        for method in dyn_object_call_to_impl_methods(instance, &self.dyn_trait_casts, self.tcx) {
-            // Add a 'fake' use to each of the VTable entries.
-            self.callgraph.register_edge(
-                instance,
-                Arrow {
-                    target: ArrowTarget::VTableCalled(method),
-                    hir_id: None,
-                    span,
-                },
-            );
-            self.analyse_instance(method);
+        let trait_def_id = self.tcx.parent(instance.def_id());
+        let trait_ref = TraitRef::from_assoc(self.tcx, trait_def_id, instance.args);
+        let trait_ref_existential = ExistentialTraitRef::erase_self_ty(self.tcx, trait_ref);
+
+        // Note(or_default): construct the map even though we have not yet constructed a dyn_object.
+        // It is possible we first see a method call (from perhaps a Place in an Option).
+        let map_entry = self.dyn_trait_map.entry(trait_ref_existential).or_default();
+
+        // Register the vtable method call so that if we have a new type for which a dyn object is constructed,
+        // we can reference this method call as well.
+        map_entry.method_calls.insert((instance, span));
+
+        for self_ty in map_entry.from_tys.clone().into_iter() {
+            self.analyze_virtual_method_call(self_ty, instance, span);
+        }
+    }
+
+    /// Analyze a MIR Call to a virtual dyn object, but assume that we have a specific `Self` type instead
+    /// of the generic `&dyn Trait` from which the original `instance` Call is constructed.
+    ///
+    /// Requires that `self_ty` is an actual implementing type for the `Trait` in `instance`.
+    ///
+    /// The `span` passed should be associated to the Virtual call in `instance`.
+    fn analyze_virtual_method_call(&mut self, self_ty: Ty<'tcx>, instance: Instance<'tcx>, span: Span) {
+        if !matches!(instance.def, InstanceKind::Virtual(..)) {
+            span_bug!(span, "Visiting a non-virtual {instance:?}");
+        };
+
+        let trait_args = self
+            .tcx
+            .mk_args_from_iter(std::iter::once(self_ty.into()).chain(instance.args.iter().skip(1)));
+
+        match Instance::try_resolve(self.tcx, crate::ty_env(), instance.def_id(), trait_args) {
+            Ok(Some(method)) => {
+                // Add a 'fake' use to each of the VTable entries.
+                self.callgraph.register_edge(
+                    instance,
+                    Arrow {
+                        target: ArrowTarget::VTableCalled(method),
+                        hir_id: None,
+                        span,
+                    },
+                );
+                self.analyse_instance(method);
+            }
+            Ok(None) => {
+                warn!("Failed to resolve dyn vtable call {instance:#?} for {self_ty:#?} with {trait_args:#?}");
+            }
+            Err(err) => err.raise_fatal(),
         }
     }
 }
