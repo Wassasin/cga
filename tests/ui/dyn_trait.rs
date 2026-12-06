@@ -113,9 +113,28 @@ mod supertrait {
     }
 }
 
+mod static_const {
+    trait A: Sync {
+        fn test(&self) {
+            panic!("Test");
+            //~^ panics
+        }
+    }
+
+    struct Example;
+    impl A for Example {}
+
+    static EXAMPLE_DYN: &'static dyn A = &Example;
+
+    pub fn test() {
+        EXAMPLE_DYN.test();
+    }
+}
+
 fn main() {
     simple::test();
     pr14::test();
     issue15::test();
     supertrait::test();
+    static_const::test();
 }
