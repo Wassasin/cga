@@ -10,6 +10,7 @@ use rustc_middle::ty::{self, EarlyBinder, ExistentialTraitRef, Instance, Instanc
 use rustc_span::{DUMMY_SP, Span, span_bug};
 use rustc_type_ir::CoroutineArgs;
 
+use crate::monomorphize::MonoItemCollectionStrategy;
 use crate::{Arrow, ArrowTarget, Callgraph};
 
 /// Map denoting which trait methods have been called and
@@ -79,34 +80,38 @@ struct AnalysisNode<'a, 'tcx> {
 ///
 /// Can only be run once 'collect_and_partition_mono_items' pass has run.
 pub fn extract_from_roots<'tcx>(tcx: TyCtxt<'tcx>) -> Callgraph<'tcx> {
-    let roots =
-        crate::monomorphize::collect_roots(tcx, crate::monomorphize::MonoItemCollectionStrategy::NoConstOrStatic);
-    extract(tcx, roots)
-}
+    let roots_lazy = collect_roots(tcx, crate::monomorphize::MonoItemCollectionStrategy::Lazy);
 
-/// Extract the Callgraph with a series of [MonoItem]s as root nodes.
-///
-/// Walks over the MIR tree from these root nodes and collects any function calls and assertions.
-///
-/// Can only be run once 'collect_and_partition_mono_items' pass has run.
-pub fn extract<'tcx>(tcx: TyCtxt<'tcx>, roots: Vec<MonoItem<'tcx>>) -> Callgraph<'tcx> {
     let mut state = AnalysisState {
         tcx,
         callgraph: Callgraph::new(),
         dyn_trait_map: DynTraitMap::default(),
     };
-    for root in roots {
-        let instance = match root {
-            MonoItem::Static(def_id) => Instance::mono(tcx, def_id),
-            MonoItem::Fn(instance) => instance,
-            _ => continue,
-        };
+
+    for instance in roots_lazy.iter().cloned() {
         if state.callgraph.register_root(instance, state.tcx) {
             state.analyse_instance(instance, DUMMY_SP);
         }
     }
 
-    state.callgraph
+    let roots_no_static = collect_roots(tcx, crate::monomorphize::MonoItemCollectionStrategy::NoConstOrStatic);
+
+    let before = state.callgraph.edges().count();
+    let callgraph = state.callgraph.prune_for_roots(roots_no_static.into_iter(), tcx);
+    let after = callgraph.edges().count();
+    warn!("{before} -> {after}");
+    callgraph
+}
+
+fn collect_roots<'tcx>(tcx: TyCtxt<'tcx>, mode: MonoItemCollectionStrategy) -> Vec<Instance<'tcx>> {
+    crate::monomorphize::collect_roots(tcx, mode)
+        .into_iter()
+        .filter_map(|mono| match mono {
+            MonoItem::Static(def_id) => Some(Instance::mono(tcx, def_id)),
+            MonoItem::Fn(instance) => Some(instance),
+            _ => None,
+        })
+        .collect()
 }
 
 impl<'a, 'tcx> mir::visit::Visitor<'tcx> for AnalysisNode<'a, 'tcx> {

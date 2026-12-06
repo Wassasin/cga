@@ -22,9 +22,9 @@ error: call to function `std::rt::panic_fmt` which is a panic
 LL |             panic!("Default impl")
    |             ^^^^^^^^^^^^^^^^^^^^^^ expanded from here
    |
-   = note: this location is called in 7 different traces
+   = note: this location is called in 8 different traces
    = note: 3 different panics from this location
-   = note: backtrace (1 of 7):
+   = note: backtrace (1 of 8):
            0: std::rt::panic_fmt (called) <--
            1: <dyn_trait::simple::DefaultImpl as dyn_trait::simple::Test>::test (possible vtable resolution)
            2: <dyn dyn_trait::simple::Test as dyn_trait::simple::Test>::test - virtual#3 (called)
@@ -37,9 +37,9 @@ error: call to function `std::rt::panic_fmt` which is a panic
 LL |             panic!("Should trigger");
    |             ^^^^^^^^^^^^^^^^^^^^^^^^ expanded from here
    |
-   = note: this location is called in 7 different traces
+   = note: this location is called in 8 different traces
    = note: 3 different panics from this location
-   = note: backtrace (1 of 7):
+   = note: backtrace (1 of 8):
            0: std::rt::panic_fmt (called) <--
            1: <dyn_trait::pr14::S as dyn_trait::pr14::Validate<u8>>::validate (possible vtable resolution)
            2: <dyn dyn_trait::pr14::Validate<u8> as dyn_trait::pr14::Validate<u8>>::validate - virtual#3 (called)
@@ -52,9 +52,9 @@ error: call to function `std::rt::panic_fmt` which is a panic
 LL |             panic!("Test");
    |             ^^^^^^^^^^^^^^ expanded from here
    |
-   = note: this location is called in 7 different traces
+   = note: this location is called in 8 different traces
    = note: 3 different panics from this location
-   = note: backtrace (1 of 7):
+   = note: backtrace (1 of 8):
            0: std::rt::panic_fmt (called) <--
            1: <dyn_trait::issue15::Example<i32> as dyn_trait::issue15::Test>::test (possible vtable resolution)
            2: <dyn dyn_trait::issue15::Test as dyn_trait::issue15::Test>::test - virtual#3 (called)
@@ -67,9 +67,9 @@ error: call to function `std::rt::panic_fmt` which is a panic
 LL |             panic!("Test");
    |             ^^^^^^^^^^^^^^ expanded from here
    |
-   = note: this location is called in 7 different traces
+   = note: this location is called in 8 different traces
    = note: 3 different panics from this location
-   = note: backtrace (1 of 7):
+   = note: backtrace (1 of 8):
            0: std::rt::panic_fmt (called) <--
            1: <dyn_trait::supertrait::Example as dyn_trait::supertrait::A>::test (possible vtable resolution)
            2: <dyn dyn_trait::supertrait::B as dyn_trait::supertrait::A>::test - virtual#3 (possible vtable resolution)
@@ -77,5 +77,20 @@ LL |             panic!("Test");
            4: dyn_trait::supertrait::test (called)
            5: dyn_trait::main (entrypoint)
 
-error: aborting due to 5 previous errors
+error: call to function `std::rt::panic_fmt` which is a panic
+  --> tests/ui/dyn_trait.rs:119:13
+   |
+LL |             panic!("Test");
+   |             ^^^^^^^^^^^^^^ expanded from here
+   |
+   = note: this location is called in 8 different traces
+   = note: 3 different panics from this location
+   = note: backtrace (1 of 8):
+           0: std::rt::panic_fmt (called) <--
+           1: <dyn_trait::static_const::Example as dyn_trait::static_const::A>::test (possible vtable resolution)
+           2: <dyn dyn_trait::static_const::A as dyn_trait::static_const::A>::test - virtual#3 (called)
+           3: dyn_trait::static_const::test (called)
+           4: dyn_trait::main (entrypoint)
+
+error: aborting due to 6 previous errors
 
