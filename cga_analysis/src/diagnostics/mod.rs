@@ -162,7 +162,7 @@ fn process_boundaries<'tcx, Engine: LintEngine>(
             .unwrap();
 
         if let (Some(root_last), Some(panic_first)) = (path_from_root.last(), path_to_panics.first()) {
-            assert_eq!(root_last.to, panic_first.from);
+            assert_eq!(root_last.to(), panic_first.from);
             info!("Path consecutive");
         } else {
             info!("Path not consecutive");
@@ -173,10 +173,10 @@ fn process_boundaries<'tcx, Engine: LintEngine>(
         {
             // Double-check if the result is a consistent trace.
             let mut iter = trace.iter();
-            let mut prev = iter.next().unwrap().to;
+            let mut prev = iter.next().unwrap().to();
             for e in iter {
                 assert_eq!(prev, e.from);
-                prev = e.to;
+                prev = e.to();
             }
         }
 

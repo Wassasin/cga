@@ -33,7 +33,7 @@ impl<'tcx> BiCallgraph<'tcx> {
             for _ in 0..(predecessors.len() - i_forwards) {
                 let node = *predecessors.get_index(i_forwards).unwrap().0;
                 for successor_edge in self.successors(node) {
-                    let successor_node = successor_edge.to;
+                    let successor_node = successor_edge.to();
                     if !predecessors.contains_key(&successor_node) {
                         predecessors.insert(successor_node, Some(i_forwards));
                     }
@@ -81,13 +81,13 @@ impl<'tcx> BiCallgraph<'tcx> {
             // And from middle to the end.
             let mut node = successors[&middle].map(|i| {
                 let next = *successors.get_index(i).unwrap().0;
-                path.push(*self.successors(middle).find(|e| e.to == next).unwrap());
+                path.push(*self.successors(middle).find(|e| e.to() == next).unwrap());
                 next
             });
             while let Some(n) = node {
                 node = successors[&n].map(|i| {
                     let next = *successors.get_index(i).unwrap().0;
-                    path.push(*self.successors(n).find(|e| e.to == next).unwrap());
+                    path.push(*self.successors(n).find(|e| e.to() == next).unwrap());
                     next
                 });
             }

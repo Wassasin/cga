@@ -24,7 +24,6 @@ pub enum Node<'tcx> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Edge<'tcx> {
     pub from: Node<'tcx>,
-    pub to: Node<'tcx>,
     pub arrow: Arrow<'tcx>,
 }
 
@@ -41,6 +40,12 @@ impl<'tcx> From<&Arrow<'tcx>> for Node<'tcx> {
     }
 }
 
+impl<'tcx> Edge<'tcx> {
+    pub fn to(&self) -> Node<'tcx> {
+        Node::from(&self.arrow)
+    }
+}
+
 impl<'tcx> From<&Callgraph<'tcx>> for BiCallgraph<'tcx> {
     fn from(value: &Callgraph<'tcx>) -> Self {
         let mut edges: IndexMap<Node<'tcx>, IndexSet<Edge<'tcx>>> = IndexMap::default();
@@ -51,15 +56,10 @@ impl<'tcx> From<&Callgraph<'tcx>> for BiCallgraph<'tcx> {
             let from_edges = edges.entry(from).or_default();
 
             for arrow in tos.iter() {
-                let to = Node::from(arrow);
-                let edge = Edge {
-                    from,
-                    to,
-                    arrow: *arrow,
-                };
+                let edge = Edge { from, arrow: *arrow };
 
                 from_edges.insert(edge);
-                rev_edges.entry(to).or_default().insert(edge);
+                rev_edges.entry(edge.to()).or_default().insert(edge);
             }
         }
 
@@ -69,7 +69,6 @@ impl<'tcx> From<&Callgraph<'tcx>> for BiCallgraph<'tcx> {
             let to = Node::from(arrow);
             let edge = Edge {
                 from: entrypoint,
-                to,
                 arrow: *arrow,
             };
             entrypoints.insert(edge);
@@ -163,7 +162,7 @@ impl<'tcx> BiCallgraph<'tcx> {
         cached_count_paths(
             boundary,
             leafs,
-            &|node| self.successors(node).map(|edge| edge.to),
+            &|node| self.successors(node).map(|edge| edge.to()),
             &mut IndexMap::default(),
             &Trace::new(),
         )
